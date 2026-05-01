@@ -1,0 +1,22 @@
+{
+  "name": "live-cursors",
+  "version": "1.0.0",
+  "description": "Real-time collaborative cursor tracker using WebSockets and vanilla JS",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": ["websocket", "collaborative", "cursors", "real-time"],
+  "author": "THatch26",
+  "license": "MIT",
+  "dependencies": {
+    "ws": "^8.18.2"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4",
+    "@types/node": "^25.6.0"
+  }
+}

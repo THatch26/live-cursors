@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Live Cursors</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; font-family: system-ui, sans-serif; }
+body { background: #0f172a; }
+
+.name-prompt {
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(15, 23, 42, 0.95); z-index: 100;
+}
+.name-prompt form {
+  background: #1e293b; padding: 32px; border-radius: 12px;
+  border: 1px solid #334155; display: flex; flex-direction: column; gap: 16px;
+  min-width: 320px;
+}
+.name-prompt h2 { color: #e2e8f0; font-size: 20px; }
+.name-prompt input {
+  padding: 10px 14px; border-radius: 8px; border: 1px solid #475569;
+  background: #0f172a; color: #e2e8f0; font-size: 16px; outline: none;
+}
+.name-prompt input:focus { border-color: #6366f1; }
+.name-prompt button {
+  padding: 10px; border-radius: 8px; border: none;
+  background: #6366f1; color: white; font-size: 16px; cursor: pointer;
+}
+.name-prompt button:hover { background: #5558e6; }
+
+.status-bar {
+  position: fixed; top: 12px; right: 12px; z-index: 50;
+  padding: 6px 14px; border-radius: 20px; font-size: 12px;
+  font-weight: 600; letter-spacing: 0.5px;
+}
+.status-connected { background: #065f46; color: #6ee7b7; }
+.status-reconnecting { background: #78350f; color: #fcd34d; }
+.status-disconnected { background: #7f1d1d; color: #fca5a5; }
+
+.info-bar {
+  position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+  z-index: 50; background: rgba(30, 41, 59, 0.9); padding: 8px 16px;
+  border-radius: 20px; color: #94a3b8; font-size: 13px;
+  border: 1px solid #334155;
+}
+
+.instructions {
+  position: fixed; top: 12px; left: 12px; z-index: 50;
+  color: #64748b; font-size: 12px;
+}
+
+svg { position: fixed; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 10; }
+</style>
+</head>
+<body>
+
+<div class="name-prompt" id="name-prompt">
+  <form id="name-form">
+    <h2>Enter your display name</h2>
+    <input type="text" id="name-input" placeholder="Your name" maxlength="30" autofocus>
+    <button type="submit">Join</button>
+  </form>
+</div>
+
+<div class="status-bar status-reconnecting" id="status-bar">Reconnecting</div>
+<div class="instructions">Open multiple tabs to see cursors</div>
+<div class="info-bar" id="info-bar">1 user online</div>
+
+<svg id="cursors-svg">
+  <defs>
+    <g id="cursor-template">
+      <path d="M0,0 L0,20 L6,14 L12,22 L15,20 L9,12 L16,12 Z" stroke-width="1" stroke="#fff"/>
+      <text x="18" y="36" font-size="12" stroke="none"/>
+    </g>
+  </defs>
+</svg>
+
+<script>
+(function() {
+  const prompt = document.getElementById('name-prompt');
+  const nameForm = document.getElementById('name-form');
+  const nameInput = document.getElementById('name-input');
+  const statusBar = document.getElementById('status-bar');
+  const infoBar = document.getElementById('info-bar');
+  const svg = document.getElementById('cursors-svg');
+
+  let clientId = null;
+  let clientColor = '#6366f1';
+  let clientName = '';
+  let ws = null;
+  let reconnectAttempt = 0;
+  let reconnectTimeout = null;
+  let connected = false;
+  let mouseX = 0;
+  let mouseY = 0;
+  let throttleTimer = null;
+
+  const cursors = new Map();
+  const userNames = new Map();
+
+  function setStatus(type) {
+    statusBar.className = 'status-bar status-' + type;
+    statusBar.textContent = type.charAt(0).toUpperCase() + type.slice(1);
+  }
+
+  function updateInfoBar() {
+    const count = 1 + cursors.size;
+    infoBar.textContent = count + ' user' + (count !== 1 ? 's' : '') + ' online';
+  }
+
+  function connect() {
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = protocol + '//' + location.host;
+
+    ws = new WebSocket(url);
+
+    ws.onopen = () => {
+      connected = true;
+      reconnectAttempt = 0;
+      setStatus('connected');
+    };
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+
+      switch (msg.type) {
+        case 'init':
+          clientId = msg.id;
+          clientColor = msg.color;
+          break;
+
+        case 'name_ack':
+          clientName = msg.name;
+          prompt.style.display = 'none';
+          break;
+
+        case 'user_joined':
+          userNames.set(msg.id, msg.name);
+          cursors.set(msg.id, {
+            id: msg.id,
+            name: msg.name,
+            color: msg.color,
+            x: msg.x || -100,
+            y: msg.y || -100,
+            targetX: msg.x || -100,
+            targetY: msg.y || -100,
+          });
+          updateInfoBar();
+          render();
+          break;
+
+        case 'user_left':
+          cursors.delete(msg.id);
+          userNames.delete(msg.id);
+          updateInfoBar();
+          render();
+          break;
+
+        case 'cursor':
+          userNames.set(msg.id, msg.name);
+          const existing = cursors.get(msg.id);
+          if (existing) {
+            existing.name = msg.name;
+            existing.color = msg.color;
+            existing.targetX = msg.x;
+            existing.targetY = msg.y;
+          } else {
+            cursors.set(msg.id, {
+              id: msg.id,
+              name: msg.name,
+              color: msg.color,
+              x: msg.x,
+              y: msg.y,
+              targetX: msg.x,
+              targetY: msg.y,
+            });
+            updateInfoBar();
+          }
+          break;
+      }
+    };
+
+    ws.onclose = () => {
+      connected = false;
+      cursors.clear();
+      userNames.clear();
+      render();
+      updateInfoBar();
+      scheduleReconnect();
+    };
+
+    ws.onerror = () => {
+      ws.close();
+    };
+  }
+
+  function scheduleReconnect() {
+    setStatus('reconnecting');
+    const delays = [1000, 2000, 4000, 8000, 16000, 30000];
+    const delay = delays[Math.min(reconnectAttempt, delays.length - 1)];
+    reconnectAttempt++;
+    reconnectTimeout = setTimeout(() => {
+      connect();
+    }, delay);
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function render() {
+    svg.innerHTML = '';
+
+    for (const [id, cursor] of cursors) {
+      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      g.setAttribute('transform', `translate(${cursor.x}, ${cursor.y})`);
+
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', 'M0,0 L0,20 L6,14 L12,22 L15,20 L9,12 L16,12 Z');
+      path.setAttribute('fill', cursor.color);
+      path.setAttribute('stroke', '#fff');
+      path.setAttribute('stroke-width', '1');
+      g.appendChild(path);
+
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      text.setAttribute('x', '18');
+      text.setAttribute('y', '36');
+      text.setAttribute('font-size', '12');
+      text.setAttribute('fill', '#e2e8f0');
+      text.textContent = cursor.name;
+      g.appendChild(text);
+
+      svg.appendChild(g);
+    }
+  }
+
+  function animate() {
+    let needsRender = false;
+    for (const [, cursor] of cursors) {
+      const newX = lerp(cursor.x, cursor.targetX, 0.3);
+      const newY = lerp(cursor.y, cursor.targetY, 0.3);
+
+      if (Math.abs(newX - cursor.x) > 0.01 || Math.abs(newY - cursor.y) > 0.01) {
+        cursor.x = newX;
+        cursor.y = newY;
+        needsRender = true;
+      }
+    }
+
+    if (needsRender) {
+      render();
+    }
+
+    requestAnimationFrame(animate);
+  }
+
+  function sendCursor(x, y) {
+    if (!connected || !clientId) return;
+    ws.send(JSON.stringify({ type: 'cursor', x, y }));
+  }
+
+  document.addEventListener('mousemove', (e) => {
+    mouseX = e.clientX;
+    mouseY = e.clientY;
+    if (!throttleTimer) {
+      throttleTimer = setTimeout(() => {
+        sendCursor(mouseX, mouseY);
+        throttleTimer = null;
+      }, 33);
+    }
+  });
+
+  nameForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = nameInput.value.trim();
+    if (!name) return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'name', name }));
+    }
+  });
+
+  connect();
+  requestAnimationFrame(animate);
+})();
+</script>
+
+</body>
+</html>
